@@ -1,0 +1,122 @@
+trigger:
+  branches:
+    include:
+      - main
+      - develop
+
+pool:
+  vmImage: 'ubuntu-latest'
+
+variables:
+  terraformVersion: '1.5.0'
+  backendResourceGroup: 'rg-terraform-state'
+  backendStorageAccount: 'sttfstateservods'
+  backendContainer: 'tfstate'
+  workingDir: 'Azure/SQLDB-SERVODS'
+
+stages:
+  - stage: Validate
+    displayName: 'Validate Terraform'
+    jobs:
+      - job: Validate
+        steps:
+          - task: TerraformInstaller@1
+            inputs:
+              terraformVersion: $(terraformVersion)
+          - script: terraform init -backend=false
+            displayName: 'Terraform Init (no backend)'
+            workingDirectory: $(workingDir)
+          - script: terraform validate
+            displayName: 'Terraform Validate'
+            workingDirectory: $(workingDir)
+          - script: terraform fmt -check -recursive
+            displayName: 'Terraform Format Check'
+            workingDirectory: $(workingDir)
+
+  - stage: UAT
+    displayName: 'Deploy to UAT'
+    dependsOn: Validate
+    condition: succeeded()
+    jobs:
+      - deployment: DeployUAT
+        environment: uat
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - task: TerraformInstaller@1
+                  inputs:
+                    terraformVersion: $(terraformVersion)
+                - task: AzureCLI@2
+                  displayName: 'Terraform Init - UAT'
+                  inputs:
+                    azureSubscription: 'AzureServiceConnection-UAT'
+                    scriptType: bash
+                    scriptLocation: inlineScript
+                    inlineScript: |
+                      terraform init \
+                        -backend-config="resource_group_name=$(backendResourceGroup)" \
+                        -backend-config="storage_account_name=$(backendStorageAccount)" \
+                        -backend-config="container_name=$(backendContainer)" \
+                        -backend-config="key=sqldb-uat.tfstate"
+                    workingDirectory: $(workingDir)
+                - task: AzureCLI@2
+                  displayName: 'Terraform Plan - UAT'
+                  inputs:
+                    azureSubscription: 'AzureServiceConnection-UAT'
+                    scriptType: bash
+                    scriptLocation: inlineScript
+                    inlineScript: terraform plan -var-file="uat.tfvars" -var="admin_password=$(SQL_ADMIN_PASSWORD)" -out=uat.tfplan
+                    workingDirectory: $(workingDir)
+                - task: AzureCLI@2
+                  displayName: 'Terraform Apply - UAT'
+                  inputs:
+                    azureSubscription: 'AzureServiceConnection-UAT'
+                    scriptType: bash
+                    scriptLocation: inlineScript
+                    inlineScript: terraform apply -auto-approve uat.tfplan
+                    workingDirectory: $(workingDir)
+
+  - stage: Prod
+    displayName: 'Deploy to Prod'
+    dependsOn: UAT
+    condition: succeeded()
+    jobs:
+      - deployment: DeployProd
+        environment: prod
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - task: TerraformInstaller@1
+                  inputs:
+                    terraformVersion: $(terraformVersion)
+                - task: AzureCLI@2
+                  displayName: 'Terraform Init - Prod'
+                  inputs:
+                    azureSubscription: 'AzureServiceConnection-Prod'
+                    scriptType: bash
+                    scriptLocation: inlineScript
+                    inlineScript: |
+                      terraform init \
+                        -backend-config="resource_group_name=$(backendResourceGroup)" \
+                        -backend-config="storage_account_name=$(backendStorageAccount)" \
+                        -backend-config="container_name=$(backendContainer)" \
+                        -backend-config="key=sqldb-prod.tfstate"
+                    workingDirectory: $(workingDir)
+                - task: AzureCLI@2
+                  displayName: 'Terraform Plan - Prod'
+                  inputs:
+                    azureSubscription: 'AzureServiceConnection-Prod'
+                    scriptType: bash
+                    scriptLocation: inlineScript
+                    inlineScript: terraform plan -var-file="prod.tfvars" -var="admin_password=$(SQL_ADMIN_PASSWORD)" -out=prod.tfplan
+                    workingDirectory: $(workingDir)
+                - task: AzureCLI@2
+                  displayName: 'Terraform Apply - Prod'
+                  inputs:
+                    azureSubscription: 'AzureServiceConnection-Prod'
+                    scriptType: bash
+                    scriptLocation: inlineScript
+                    inlineScript: terraform apply -auto-approve prod.tfplan
+                    workingDirectory: $(workingDir)
